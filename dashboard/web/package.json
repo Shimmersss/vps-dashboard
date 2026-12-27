@@ -1,10 +1,11 @@
 {
   "name": "joysol-panel-web",
   "private": true,
-  "version": "2.5.3",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "smoke": "node scripts/smoke.mjs",
     "build": "vite build && node scripts/compress.mjs"
   },
   "dependencies": {
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "6.0.9",
+    "playwright-core": "1.66.1",
     "vite": "8.3.4"
   }
 }

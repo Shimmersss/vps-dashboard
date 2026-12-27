@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 只用 sing-box | `true`（默认） | 空 | sing-box |
 | 只用 Xray | `false` | 至少一个实例 | Xray |
-| 两者共存 | `true` | 至少一个实例 | Xray，侧栏可切换 |
+| 两者共存 | `true` | 至少一个实例 | Xray，顶栏可切换 |
 
 Xray 实例的写法：
 
@@ -36,6 +36,8 @@ Xray 实例的写法：
 .venv/bin/python -B scripts/deploy-dashboard.py                # 部署，只重启面板
 ```
 
+预检只在内存中比较凭据。首次正式部署会在本地 `exports/` 保存登录信息、回源校验值和 API 密钥。已有站点升级或更换运维电脑时，请从私有备份恢复 `exports/dashboard-access.json`，以免重新生成凭据。若预检提示 sing-box API 配置将改变，正式部署还会重启 sing-box。
+
 部署脚本会在 sing-box 配置里维护一个只监听回环的 API 服务。这个服务块有变化时才重启 sing-box（通常不会）。
 
 ## 只用 Xray
@@ -63,7 +65,7 @@ Xray 实例的写法：
 2. 对每个 Xray 实例运行 `enable-xray-stats.py`。sing-box 和 Xray 的 API 要用不同的回环端口。
 3. 运行 `deploy-dashboard.py`。健康检查要求 sing-box 采集正常、所有 Xray 实例都采样成功，才算部署成功。
 
-登录后，侧栏的“监控来源”可以切换查看两个核心的数据。切换只改变显示，不会重启或改写任何核心。封禁默认只作用于 sing-box 的入站端口；设了 `xray.access_control=true` 后，Xray 的公网入站端口也加入同一条防火墙链。
+登录后，顶栏的“监控来源”可以切换查看两个核心的数据。切换只改变显示，不会重启或改写任何核心。封禁默认只作用于 sing-box 的入站端口；设了 `xray.access_control=true` 后，Xray 的公网入站端口也加入同一条防火墙链。
 
 两种来源均支持逐网站媒体故障、探测异常/过期告警；来源专属告警的列表、未读数和批量已读相互独立。证书、磁盘与可选大陆公开入口 HTTPS 检测按站点共享，后者不代表节点协议或完整订阅下载可用。详见 [sing-box 告警与探测](dashboard.md) 和 [Xray 接入](xray.md)。
 

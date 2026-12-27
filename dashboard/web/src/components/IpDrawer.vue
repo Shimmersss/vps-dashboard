@@ -4,17 +4,23 @@
     <div class="drawer-head">
       <div>
         <h2 class="mono">{{ ip }}</h2>
-        <span class="small muted">{{ g ? g.location + ' · ' + g.isp + (g.asn ? ' · AS' + g.asn : '') : '…' }}</span>
+        <span class="small muted">{{ g ? g.location + ' · ' + g.isp + (g.asn ? ' · AS' + g.asn : '') : error ? '—' : '…' }}</span>
       </div>
       <span class="spacer"></span>
       <button class="btn sm" :class="info?.banned ? '' : 'danger'" type="button" @click="ban">{{ info?.banned ? '解除封禁' : '封禁' }}</button>
       <button ref="closer" class="icon-btn" type="button" aria-label="关闭" @click="closeIp"><Icon name="close" /></button>
     </div>
     <div class="drawer-body">
+      <div class="toolbar">
+        <NavLink class="btn sm" to="live" :query="{ ip }" @navigate="closeIp"><Icon name="live" />实时连接</NavLink>
+        <NavLink class="btn sm" to="history" :query="{ ip }" @navigate="closeIp"><Icon name="history" />连接历史</NavLink>
+        <NavLink class="btn sm" to="daily" :query="{ ip }" @navigate="closeIp"><Icon name="daily" />每日流量</NavLink>
+      </div>
+      <div v-if="error" class="notice bad" role="alert">{{ error }}<button class="btn sm" type="button" @click="load">重试</button></div>
       <div class="grid cols-3">
-        <div class="card kpi"><span class="k-label">累计流量</span><span class="k-value num">{{ bytes((info?.upload || 0) + (info?.download || 0)) }}</span><span class="k-sub">↓ {{ bytes(info?.download) }} · ↑ {{ bytes(info?.upload) }}</span></div>
-        <div class="card kpi"><span class="k-label">当前</span><span class="k-value num">{{ live.online || 0 }} 连接</span><span class="k-sub">↓ {{ rate(live.rd || 0) }} · ↑ {{ rate(live.ru || 0) }}</span></div>
-        <div class="card kpi"><span class="k-label">活动时间</span><span class="k-value num">{{ num(info?.connections) }} 次</span><span class="k-sub">{{ info?.first_seen ? datetime(info.first_seen).slice(0, 10) : '—' }} 至 {{ ago(info?.last_seen) }}</span></div>
+        <div class="card kpi"><span class="k-label">累计流量</span><span class="k-value num">{{ info ? bytes(info.upload + info.download) : '—' }}</span><span v-if="info" class="k-sub">↓ {{ bytes(info.download) }} · ↑ {{ bytes(info.upload) }}</span></div>
+        <div class="card kpi"><span class="k-label">当前</span><span class="k-value num">{{ live ? (live.online || 0) + ' 连接' : '—' }}</span><span v-if="live" class="k-sub">↓ {{ rate(live.rd || 0) }} · ↑ {{ rate(live.ru || 0) }}</span></div>
+        <div class="card kpi"><span class="k-label">活动时间</span><span class="k-value num">{{ info ? num(info.connections) + ' 次' : '—' }}</span><span class="k-sub">{{ info?.first_seen ? datetime(info.first_seen).slice(0, 10) : '—' }} 至 {{ ago(info?.last_seen) }}</span></div>
       </div>
       <section class="card">
         <div class="card-head"><div><h2>近 7 天流量</h2><p>按出口，每小时</p></div></div>
@@ -35,10 +41,10 @@
         </div>
       </section>
       <section class="card">
-        <div class="card-head"><div><h2>热门目标</h2><p>最近 7 天</p></div><NavLink class="btn sm" to="history" :query="{ ip }" @navigate="closeIp">连接历史</NavLink></div>
+        <div class="card-head"><div><h2>热门目标</h2><p>最近 7 天，点击目标查看此 IP 的对应记录。</p></div></div>
         <div class="card-body">
           <ol class="rank">
-            <li v-for="r in topDomains" :key="r.k"><div class="r-top"><span>{{ r.k }}</span><span class="num muted">{{ bytes(r.upload + r.download) }} · {{ r.connections }} 次</span></div></li>
+            <li v-for="r in topDomains" :key="r.k"><div class="r-top"><span><NavLink to="history" :query="{ ip, domain: r.k, since: '7d' }" @navigate="closeIp">{{ r.k }}</NavLink></span><span class="num muted">{{ bytes(r.upload + r.download) }} · {{ r.connections }} 次</span></div></li>
             <li v-if="!topDomains.length" class="muted small">暂无数据</li>
           </ol>
         </div>
@@ -58,13 +64,13 @@
 
 <script setup>
 import NavLink from './NavLink.vue'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import Chart from './Chart.vue'
 import DataTable from './DataTable.vue'
 import { get } from '../lib/api.js'
 import { closeIp } from '../lib/router.js'
-import { state, label, outboundTags, toast } from '../lib/state.js'
+import { state, label, outboundTags } from '../lib/state.js'
 import { ago, bytes, datetime, num, rate } from '../lib/format.js'
 import { trendOption } from '../lib/options.js'
 import { banFlow } from '../lib/actions.js'
@@ -76,24 +82,47 @@ const series = ref(null)
 const topDomains = ref([])
 const daily = ref([])
 const closer = ref(null)
-const live = computed(() => state.frame?.ips?.[props.ip] || {})
+const live = computed(() => {
+  if (!state.frame || state.link === 'offline' || state.frame.health?.connected === false) return null
+  return state.frame.ips?.[props.ip] || {}
+})
 const seriesChart = computed(() => trendOption(state.tokens, series.value, outboundTags(), k => label('outbound', k)))
 const dailyCols = [{ key: 'day', label: '日期' }, { key: 'upload', label: '上传', align: 'right' }, { key: 'download', label: '下载', align: 'right' }]
 
+const error = ref('')
+let request = 0
 async function load() {
+  const id = ++request
+  error.value = ''
   try {
     const [geo, ips, s, top, d] = await Promise.all([
-      get('api/geo/' + encodeURIComponent(props.ip)), get('api/ips'), get('api/series', { range: '7d', by: 'outbound', ip: props.ip }),
+      get('api/geo/' + encodeURIComponent(props.ip)).catch(() => null),
+      get('api/ips'), get('api/series', { range: '7d', by: 'outbound', ip: props.ip }),
       get('api/top', { by: 'domain', range: '7d', ip: props.ip, limit: 10 }), get('api/daily', { days: 30, ip: props.ip }),
     ])
+    if (request !== id) return
+    if (!geo) error.value = '暂无该来源的定位信息。'
     g.value = geo
     info.value = ips.rows.find(r => r.ip === props.ip) || null
     series.value = s
     topDomains.value = top.rows
     daily.value = d.rows
-  } catch (e) { toast(e.message, 'error') }
+  } catch (e) { if (request === id) error.value = e.message }
 }
 async function ban() { if (await banFlow(props.ip, info.value?.banned)) load() }
-watch(() => props.ip, load)
+watch(() => props.ip, () => {
+  g.value = info.value = series.value = null
+  topDomains.value = []
+  daily.value = []
+  load()
+})
+onBeforeUnmount(() => { request++ })
 onMounted(() => { load(); nextTick(() => closer.value && closer.value.focus()) })
 </script>
+
+<style scoped>
+.drawer-head { flex-wrap: wrap; }
+.drawer-head > div { min-width: 0; overflow-wrap: anywhere; }
+.drawer-head .spacer { flex: 1; }
+.drawer-body { grid-template-columns: minmax(0, 1fr); }
+</style>

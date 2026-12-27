@@ -1,4 +1,4 @@
-"""Deploy the node panel (v2) from dashboard/ using dashboard/deploy/site.json; prints no secrets.
+"""Deploy the node panel (v3) from dashboard/ using dashboard/deploy/site.json; prints no secrets.
 
     .venv/bin/python -B scripts/deploy-dashboard.py [--gate] [--check-only]
 
@@ -21,6 +21,7 @@ import secrets
 import shlex
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -53,32 +54,44 @@ XRAY = (profile.get('settings', {}).get('xray') or {}).get('instances') or []
 MODE = {(True, False): 'sing-box', (False, True): 'Xray', (True, True): 'sing-box + Xray'}.get((SINGBOX, bool(XRAY)))
 # Bans (iptables) run with sing-box, or for Xray public ports when settings.xray.access_control is true.
 FIREWALL = SINGBOX or bool(XRAY and (profile.get('settings', {}).get('xray') or {}).get('access_control') is True)
-DEPS = 'import flask, gunicorn, grpc, google.protobuf'
+DEPS = 'import flask, gunicorn, grpc, google.protobuf, psutil, yaml, maxminddb'
 
 
 def log(message):
     print('[deploy] ' + message, flush=True)
 
 
+def write_private(path, text):
+    """Never leave a partially written or world-readable credential file."""
+    handle = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
+    tmp = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def access_secrets():
     """Local private export is the source of truth for panel secrets (unchanged from v1)."""
     private = ROOT / 'exports/dashboard-access.json'
-    if private.exists():
+    new = not private.exists()
+    if not new:
         access = json.loads(private.read_text())
     else:
         access = {'url': profile['panel_url'], 'username': 'admin', 'password': secrets.token_urlsafe(24),
                   'origin_guard': secrets.token_hex(32), 'api_secret': secrets.token_urlsafe(40), 'salt': secrets.token_hex(16)}
-        private.write_text(json.dumps(access, indent=2) + '\n')
-        private.chmod(0o600)
-    if access.get('url') != profile['panel_url']:
-        access['url'] = profile['panel_url']
-        private.write_text(json.dumps(access, indent=2) + '\n')
-        private.chmod(0o600)
+    changed = new or access.get('url') != profile['panel_url']
+    access['url'] = profile['panel_url']
+    if CHECK_ONLY:
+        return access
+    private.parent.mkdir(mode=0o700, exist_ok=True)
+    if changed:
+        write_private(private, json.dumps(access, indent=2) + '\n')
     for name, text in (('esa-origin-guard.txt', access['origin_guard'] + '\n'),
                        ('dashboard-login.txt', '地址：' + access['url'] + '\n用户名：' + access['username'] + '\n密码：' + access['password'] + '\n')):
-        path = ROOT / 'exports' / name
-        path.write_text(text)
-        path.chmod(0o600)
+        write_private(private.parent / name, text)
     return access
 
 

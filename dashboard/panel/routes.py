@@ -128,6 +128,7 @@ def register(app, ctx):
     def login_page(message='', status=200):
         html = (STATIC / 'login.html').read_text()
         html = html.replace('{{BASE}}', base).replace('{{TITLE}}', _escape(s.get('site.title')))
+        html = html.replace('{{DAYS}}', _escape(s.get('site.session_days_remember')))
         html = html.replace('{{ERROR}}', _escape(message))
         r = make_response(html, status)
         r.headers['Content-Type'] = 'text/html; charset=utf-8'
@@ -178,14 +179,16 @@ def register(app, ctx):
         totals = ctx.store.totals()
         frame = ctx.frame()
         topo = ctx.topology.describe()
+        opened = ctx.alerts.open_alerts()
         return jsonify(
             version=ctx.version, title=s.get('site.title'), timezone=s.get('site.timezone'), base=base,
             csrf=request.joysol_session['csrf'], user=request.joysol_session['user'] or s.secrets['username'], totals=totals, health=_health(ctx),
             gate={'enabled': s.gate_enabled, 'origin_verified': _origin_verified(s)},
+            resources=ctx.resources.current(),
             live={k: frame[k] for k in ('up', 'down', 'active', 'online_ips')},
             topology={'inbounds': topo['inbounds'], 'outbounds': topo['outbounds'], 'final': topo['final']},
-            alerts=len([a for a in ctx.alerts.for_engine(ctx.alerts.open_alerts(), 'singbox') if not a['acked']]),
-            alerts_xray=len([a for a in xray_dashboard.alerts_for_xray(ctx, ctx.alerts.open_alerts()) if not a['acked']]),
+            alerts=len([a for a in ctx.alerts.for_engine(opened, 'singbox') if not a['acked']]),
+            alerts_xray=len([a for a in xray_dashboard.alerts_for_xray(ctx, opened) if not a['acked']]),
             features={'probes': ctx.singbox_enabled and bool(s.get('probes.enabled')), 'stream': ctx.singbox_enabled,
                       'bans': ctx.bans_enabled, 'xray_bans': ctx.xray_bans, 'management': bool(s.get('management.enabled', False)),
                       'client_rules': bool(s.get('management.enabled', False) and request.joysol_session['user'] == s.secrets['username'])}, xray=ctx.xray.snapshot(detail=False),
@@ -256,7 +259,7 @@ def register(app, ctx):
             rows = [r for r in rows if r['ip'] == ip]
         for r in rows:
             r['rule_label'] = rule_label(r.get('rule'))
-        return jsonify(rows=rows, total=len(rows))
+        return jsonify(rows=rows, total=len(rows), at=int(time.time() * 1000))
 
     @bp.route('/api/connections/close', methods=['POST'])
     def close_connection():
@@ -286,16 +289,24 @@ def register(app, ctx):
                      ban_reason=bans.get(r['ip'], {}).get('reason', ''))
         return jsonify(rows=rows, total=len(rows))
 
-    @bp.route('/api/history')
-    def history():
+    def history_rows(export=False):
         online = {}
+        outbound = request.args.get('outbound', '')[:300]
         for conn in ctx.live.connections():
+            if outbound and conn['outbound'] != outbound:
+                continue
             key = (conn['ip'], conn['domain'], conn['protocol'], conn['inbound'])
             online[key] = online.get(key, 0) + 1
-        result = ctx.store.history(
+        return ctx.store.history(
             ip=request.args.get('ip', ''), q=request.args.get('q', '')[:100], since=request.args.get('since', 'all'),
             sort=request.args.get('sort', 'last_seen'), direction=request.args.get('dir', 'desc'),
-            limit=as_int('limit', 100, 1, 2000), offset=as_int('offset', 0), online=online)
+            limit=2000 if export else as_int('limit', 100, 1, 2000), offset=0 if export else as_int('offset', 0),
+            online=online, domain=request.args.get('domain', '')[:512], protocol=request.args.get('protocol', '')[:100],
+            inbound=request.args.get('inbound', '')[:300], outbound=outbound, min_bytes=as_int('min_bytes', 0, 0, 2**53 - 1))
+
+    @bp.route('/api/history')
+    def history():
+        result = history_rows()
         if s.get('management.enabled', False) and request.joysol_session['user'] == s.secrets['username']:
             from . import client_rules
             try:
@@ -478,6 +489,11 @@ def register(app, ctx):
                      'enabled': bool(s.get('network.quality_enabled')), 'interval': s.get('network.quality_interval_seconds'),
                      'edge_ports': s.get('network.edge_ports') or [], 'public_ports': ctx.topology.public_ports()})
 
+    @bp.route('/api/resources')
+    def resources():
+        seconds = as_int('seconds', 900, 0, 3600)
+        return jsonify(ctx.resources.snapshot(seconds, as_int('after', 0, 0, 2**53 - 1)))
+
     @bp.route('/api/system')
     def system_status():
         cert = system.certificate(ctx.cert_path())
@@ -525,8 +541,7 @@ def register(app, ctx):
             data = ips().get_json()['rows']
             cols = ['ip', 'location', 'isp', 'asn', 'connections', 'upload', 'download', 'total', 'first_seen', 'last_seen', 'banned']
         elif kind == 'history':
-            data = ctx.store.history(ip=request.args.get('ip', ''), q=request.args.get('q', '')[:100],
-                                     since=request.args.get('since', 'all'), limit=2000)['rows']
+            data = history_rows(export=True)['rows']
             cols = ['ip', 'domain', 'protocol', 'inbound', 'outbounds', 'connections', 'upload', 'download', 'total', 'first_seen', 'last_seen']
         elif kind == 'daily':
             data = daily().get_json()['rows']
@@ -559,8 +574,9 @@ def register(app, ctx):
                        daily=d['days'], daily_ips=d['rows'], bans=ctx.bans.list(), health=_health(ctx),
                        tracking_since=ctx.store.totals()['tracking_since'], csrf=request.joysol_session['csrf'], history_limit=2000)
 
-    from .management import register as register_management
-    register_management(bp, ctx)
+    from . import insights, management, reliability
+    for feature in (management, insights, reliability):
+        feature.register(bp, ctx)
     app.register_blueprint(bp)
 
     @app.route(base)
@@ -605,7 +621,7 @@ def _origin_verified(s):
 
 def _health(ctx):
     h = ctx.health
-    return {'connected': h['connected'], 'last_event': h['last_event'], 'last_error': h['last_error'], 'enabled': ctx.singbox_enabled}
+    return {'started': int(h['started']), 'connected': h['connected'], 'last_event': h['last_event'], 'last_error': h['last_error'], 'enabled': ctx.singbox_enabled}
 
 
 def _geo_public(g):
@@ -615,7 +631,7 @@ def _geo_public(g):
 def _csv_cell(value):
     text = '' if value is None else str(value)
     # Spreadsheet formula injection guard.
-    if text[:1] in ('=', '+', '-', '@', '\t', '\r'):
+    if text.startswith(('\t', '\r', '\n')) or text.lstrip().startswith(('=', '+', '-', '@')):
         text = "'" + text
     return text
 

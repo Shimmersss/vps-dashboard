@@ -89,6 +89,9 @@ const filtered = computed(() => {
 })
 const count = computed(() => server.value ? props.total : filtered.value.length)
 const pages = computed(() => Math.max(1, Math.ceil(count.value / props.pageSize)))
+watch(pages, value => {
+  if (!server.value && page.value > value) page.value = value
+})
 const visible = computed(() => server.value ? props.rows : filtered.value.slice((page.value - 1) * props.pageSize, page.value * props.pageSize))
 const footText = computed(() => (props.note ? props.note + ' · ' : '') + '共 ' + count.value.toLocaleString('zh-CN') + ' 条')
 

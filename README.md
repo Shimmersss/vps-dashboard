@@ -1,9 +1,16 @@
 # vps-dashboard
 
-面板的可选管理模式支持在浏览器维护节点、固定订阅和客户端分流规则。安装和维护见[管理模式部署](BOOTSTRAP.md)；已有监控部署可继续使用原入口。
+在同一个面板监控 **sing-box** 和 **Xray**。可单独部署任一核心，也可以同时接入两者。面板提供流量分析、连接排查、主机监控、链路拓扑、地理分布和告警。运维脚本通过 SSH 部署、验证和导出客户端配置。
 
+## 3.0 新功能
 
-代理服务器的运维脚本与浏览器管理面板，支持 **sing-box** 和 **Xray** 两种核心：可以只装其中一种，也可以两者共存，在同一面板里切换查看。面板实时显示流量、连接、链路拓扑、地理分布、网络质量和出口状态；运维脚本通过 SSH 部署、验证和导出客户端配置。
+- **[流量分析](docs/insights.md)** 可比较连续两期用量，定位小时峰值，设置本地月预算，查看月底估算并导出 CSV。
+- **[可靠性](docs/reliability.md)** 把每个出口访问各目标的成功率、P95 耗时和失败事件放在一起。选中某一时段即可查看探测样本和同期告警。
+- **[连接调查](docs/explorer.md)** 支持冻结 sing-box 实时快照、对比新增与消失的连接、组合筛选，再跳转到同组历史。
+- **[主机资源](docs/dashboard.md#主机资源)** 同时显示 CPU、内存、负载、交换空间和磁盘读写，保留最近一小时的趋势。
+- **导航与实时监控** 支持折叠侧栏、手机菜单和深浅主题。按 ⌘ K 或 Ctrl K 搜索页面和操作。sing-box 实时推送中断时，页面自动改用轮询并尝试恢复推送。
+
+已有 2.x 站点请按[升级说明](docs/dashboard.md#升级到-30)同步更新后端和静态资源。需要在浏览器维护节点、固定订阅和客户端分流规则时，可启用[管理模式](BOOTSTRAP.md)。
 
 本仓库是从私有运维项目自动生成的脱敏副本：域名、服务器地址、端口、凭据都已替换为示例值（`example.com`、RFC 5737 文档地址），也不含部署记录、客户端配置和验证数据。
 
@@ -29,7 +36,7 @@
 | --- | --- | --- |
 | 只用 sing-box | 默认 | 原有部署方式 |
 | 只用 Xray | `settings.singbox.enabled=false`，并填写 `settings.xray.instances` | 先用 `enable-xray-stats.py` 打开回环统计接口；面板不需要 sing-box，默认没有防火墙权限 |
-| 两者共存 | 保留 sing-box，再填写 `settings.xray.instances` | 默认显示 Xray，侧栏可以切换数据来源 |
+| 两者共存 | 保留 sing-box，再填写 `settings.xray.instances` | 首次打开默认显示 Xray，顶栏可切换来源 |
 
 三种模式都用同一个部署脚本，它会先检查服务器，再备份，最后切换版本，失败会自动回滚；新服务器也能直接部署。详见 [部署模式](docs/deployment.md)。
 
@@ -43,27 +50,48 @@
 ## 快速开始
 
 ```sh
-uv venv .venv
-uv pip install --python .venv/bin/python -r requirements.lock
-cp .env.example .env && chmod 600 .env        # 填写 SSH 目标
-cp dashboard/deploy/site.example.json dashboard/deploy/site.json   # 填写域名、路径和部署模式
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.lock -r dashboard/deploy/requirements.lock
+.venv/bin/python -B dashboard/dev/devserver.py
+```
+
+打开 [本地预览](http://localhost:8790/monitor/)，使用 `dev` 和 `dev-password` 登录。预览只监听回环地址，sing-box 使用合成连接，主机资源来自本机。加上 `--xray /path/to/xray` 可同时启动一个本地 Xray 实例，查看回环流量的真实计数。按 Ctrl C 停止预览并清理临时数据。
+
+## 部署预检
+
+只在本地预览时可跳过以下步骤。首次部署时从示例创建配置。已有站点请保留原配置和 `exports/dashboard-access.json`，该文件包含原有登录和 API 凭据。首次连接主机时按[运维脚本说明](docs/operations.md)核对并保存 SSH 主机密钥。
+
+```sh
+cp -n .env.example .env && chmod 600 .env        # 填写 SSH 目标
+cp -n dashboard/deploy/site.example.json dashboard/deploy/site.json   # 填写域名、路径和部署模式
 ./ops --check-local
 ./ops --test-connection
 .venv/bin/python -B scripts/deploy-dashboard.py --check-only
 ```
 
-本地预览面板（sing-box 合成数据，不连接任何服务器）：`python dashboard/dev/devserver.py`；加 `--xray /path/to/xray` 会同时启动一个只监听回环的真实 Xray，预览 Xray 页面。
-
 ## 测试
 
+在仓库根目录准备上面的 Python 环境，安装 Node.js 24 或更高版本。将以下路径替换为本机可执行文件，原生集成测试会使用临时目录和回环地址。
+
 ```sh
+.venv/bin/python -B -m unittest discover -s scripts/tests
 cd dashboard/tests
-XRAY_TEST_BINARY=/path/to/xray python -B -W ignore::ResourceWarning -m unittest \
-  test_panel test_media_probes test_xray test_xray_dashboard test_alert_sources test_engine_modes
-cd ../web && npm ci && node --test tests/engines.test.mjs && npm run build
+SINGBOX_TEST_BINARY=/path/to/sing-box XRAY_TEST_BINARY=/path/to/xray MIHOMO_TEST_BINARY=/path/to/mihomo \
+  ../../.venv/bin/python -B -W ignore::ResourceWarning -m unittest discover
+cd ../web
+npm ci
+node --test tests/*.test.mjs
+npm run build
 ```
 
-`test_xray` 里的原生测试会在回环地址、临时目录里用虚构配置启动一个真实的 Xray（SOCKS → VLESS 用户 → freedom），验证 gRPC 接口，以及入站、用户、出站计数和在线地址。CI（`.github/workflows/dashboard.yml`）固定使用 Xray v26.10.21，并核对官方发布包的 SHA256；本地也用 v26.3.27 测过。
+sing-box 测试经 SOCKS 连接本地 HTTP 回显服务，核对连接事件、历史和流量分析。Xray 测试检查原生 gRPC 计数、在线地址和 Reality 握手。Mihomo 检查生成的客户端规则。未提供相应二进制路径时，相关可选测试会跳过。
+
+构建后可在 `dashboard/web/` 手动运行 Chrome 测试，覆盖生产包冷启动、登录、搜索、预算、CSV、手机导航和退出。脚本自行启动并关闭回环预览服务。Chrome 位于非标准路径时可设置 `CHROME_PATH`。
+
+```sh
+npm run smoke
+XRAY_TEST_BINARY=/path/to/xray npm run smoke
+```
 
 ## 安全说明
 

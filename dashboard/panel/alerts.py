@@ -29,6 +29,10 @@ class Alerts:
         return [dict(r) for r in rows]
 
     def for_engine(self, rows, engine):
+        rows = [r for r in rows if isinstance(r['key'], str)]
+        # Old quota messages contain account identifiers, even once resolved.
+        if self.ctx.settings.get('xray.node_only'):
+            rows = [r for r in rows if not r['key'].startswith('xray:quota:')]
         services = {i['service'] for i in self.ctx.xray.instances}
         if engine == 'xray':
             services.update(n for n in (self.ctx.settings.get('alerts.services') or []) if 'nginx' in n)

@@ -35,3 +35,9 @@ test('an old successful response cannot remain green while the next request hang
   assert.equal(engineStatus('xray', null, xray, false, '', 110000).kind, 'good')
   assert.equal(engineStatus('xray', null, xray, false, '', 116000).kind, 'bad')
 })
+
+test('a tab can restore its previous source only while that source exists', () => {
+  assert.equal(defaultEngine({ xray: { enabled: true }, singbox_enabled: true }, 'singbox'), 'singbox')
+  assert.equal(defaultEngine({ xray: { enabled: true }, singbox_enabled: false }, 'singbox'), 'xray')
+  assert.equal(defaultEngine({ xray: { enabled: false } }, 'xray'), 'singbox')
+})

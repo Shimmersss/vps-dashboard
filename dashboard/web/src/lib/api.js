@@ -18,11 +18,13 @@ export async function api(path, { method = 'GET', body, params } = {}) {
   }
   const headers = {}
   if (method !== 'GET') { headers['Content-Type'] = 'application/json'; headers['X-CSRF-Token'] = csrf }
-  const r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', credentials: 'same-origin' })
+  const signal = method === 'GET' && typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(30000) : undefined
+  const r = await fetch(url, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', credentials: 'same-origin' })
   if (r.status === 401) { location.href = BASE + '/login'; throw new ApiError('登录已过期', 401) }
   let data = null
   try { data = await r.json() } catch { data = null }
   if (!r.ok) throw new ApiError((data && data.error) || '请求失败（' + r.status + '）', r.status)
+  if (data == null && r.status !== 204) throw new ApiError('服务端未返回有效数据', r.status)
   if (data && data.csrf) setCsrf(data.csrf)
   return data
 }

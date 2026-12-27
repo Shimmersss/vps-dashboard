@@ -183,12 +183,14 @@ outbound_type=excluded.outbound_type''', (e.id, ip, domain, protocol, inbound, o
         today = c.execute('SELECT COALESCE(SUM(upload),0) up,COALESCE(SUM(download),0) down FROM daily WHERE day=?', (self.day(),)).fetchone()
         return {'upload': row['up'], 'download': row['down'], 'connections': row['n'], 'ips': row['ips'],
                 'today_upload': today['up'], 'today_download': today['down'],
-                'tracking_since': int(self.meta('tracking_since', '0')), 'series_since': int(self.meta('series_since', '0') or 0)}
+                'tracking_since': int(self.meta('tracking_since', '0') or 0), 'series_since': int(self.meta('series_since', '0') or 0)}
 
     def ip_totals(self):
         return [dict(r) for r in self.reader().execute('SELECT * FROM ip_totals')]
 
-    def history(self, ip='', q='', since='all', sort='last_seen', direction='desc', limit=100, offset=0, online=None):
+    def history(self, ip='', q='', since='all', sort='last_seen', direction='desc', limit=100, offset=0, online=None,
+                *, domain='', protocol='', inbound='', outbound='', min_bytes=0):
+        """Filter connections before grouping, then match the group text and cumulative volume."""
         sort = sort if sort in HISTORY_SORT else 'last_seen'
         direction = 'ASC' if direction == 'asc' else 'DESC'
         limit = max(1, min(int(limit), 2000))
@@ -198,38 +200,52 @@ outbound_type=excluded.outbound_type''', (e.id, ip, domain, protocol, inbound, o
         if cutoff:
             where.append('seen>=?')
             args.append(now_ms() - cutoff * 1000)
-        if ip:
-            where.append('ip=?')
-            args.append(ip)
-        if cutoff:
-            # Window = connections active in range; their full cumulative traffic is shown.
+        for column, value in (('ip', ip), ('domain', domain.lower().rstrip('.') or domain), ('protocol', protocol),
+                              ('inbound', inbound), ('outbound', outbound)):
+            if value:
+                where.append(column + '=?')
+                args.append(value)
+        predicate = ' WHERE ' + ' AND '.join(where) if where else ''
+        if cutoff or outbound:
+            # A group can contain multiple exits. Restrict individual connections first so that
+            # other exits' bytes never leak into the requested exit's totals.
             source = ('SELECT ip,domain,protocol,inbound,COUNT(*) connections,SUM(upload) upload,SUM(download) download,'
                       'MIN(started) first_seen,MAX(seen) last_seen,GROUP_CONCAT(DISTINCT outbound) outbounds FROM connections'
-                      + (' WHERE ' + ' AND '.join(where) if where else '') + ' GROUP BY ip,domain,protocol,inbound')
-            inner_args = args
+                      + predicate + ' GROUP BY ip,domain,protocol,inbound')
         else:
-            source = 'SELECT * FROM history_groups' + (' WHERE ' + ' AND '.join(where) if where else '')
-            inner_args = args
-        outer, outer_args = [], []
+            source = 'SELECT * FROM history_groups' + predicate
+        outer = []
+        if min_bytes > 0:
+            outer.append('upload+download>=?')
+            args.append(min_bytes)
         if q:
-            like = '%' + q.lower().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-            outer.append("(lower(ip) LIKE ? ESCAPE '\\' OR lower(domain) LIKE ? ESCAPE '\\' OR lower(protocol) LIKE ? ESCAPE '\\' OR lower(inbound) LIKE ? ESCAPE '\\' OR lower(outbounds) LIKE ? ESCAPE '\\')")
-            outer_args += [like] * 5
+            term = q.lower()
+            outer.append('(' + ' OR '.join('instr(lower(' + key + '),?)>0' for key in
+                                            ('ip', 'domain', 'protocol', 'inbound', 'outbounds')) + ')')
+            args += [term] * 5
         base = 'SELECT *,upload+download total FROM (' + source + ')' + (' WHERE ' + ' AND '.join(outer) if outer else '')
         c = self.reader()
-        total = c.execute('SELECT COUNT(*) FROM (' + base + ')', inner_args + outer_args).fetchone()[0]
-        if sort == 'online':
-            rows = [dict(r) for r in c.execute(base, inner_args + outer_args)]
-            for r in rows:
-                r['online'] = (online or {}).get((r['ip'], r['domain'], r['protocol'], r['inbound']), 0)
-            rows.sort(key=lambda r: (r['online'], r['last_seen']), reverse=direction == 'DESC')
-            rows = rows[offset:offset + limit]
-        else:
-            rows = [dict(r) for r in c.execute(base + ' ORDER BY %s %s, last_seen DESC LIMIT ? OFFSET ?' % (sort, direction),
-                                               inner_args + outer_args + [limit, offset])]
-            for r in rows:
-                r['online'] = (online or {}).get((r['ip'], r['domain'], r['protocol'], r['inbound']), 0)
-        return {'rows': rows, 'total': total, 'limit': limit, 'offset': offset}
+        counts = online or {}
+        sort_online = sort == 'online'
+        if sort_online:
+            # Keep pagination in SQLite even when sorting by the live sample. Only retain the
+            # current request's lookup while querying this thread's own reader.
+            c.create_function('history_online', 4, lambda *key: counts.get(key, 0))
+            sort = 'history_online(ip,domain,protocol,inbound)'
+        order = ' ORDER BY %s %s, last_seen DESC, ip, domain, protocol, inbound LIMIT ? OFFSET ?' % (sort, direction)
+        try:
+            # The totals and page must describe one ledger snapshot during concurrent ingest.
+            with dbm.tx(c, mode='DEFERRED'):
+                summary = dict(c.execute('SELECT COUNT(*) groups_count,COALESCE(SUM(connections),0) connections,'
+                                         'COALESCE(SUM(upload),0) upload,COALESCE(SUM(download),0) download FROM ('
+                                         + base + ')', args).fetchone())
+                rows = [dict(r) for r in c.execute(base + order, args + [limit, offset])]
+        finally:
+            if sort_online:
+                c.create_function('history_online', 4, None)
+        for r in rows:
+            r['online'] = counts.get((r['ip'], r['domain'], r['protocol'], r['inbound']), 0)
+        return {'rows': rows, 'total': summary.pop('groups_count'), 'summary': summary, 'limit': limit, 'offset': offset}
 
     def daily(self, days=30, ip=''):
         c = self.reader()

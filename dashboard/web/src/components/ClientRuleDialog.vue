@@ -21,7 +21,8 @@
 <script setup>
 import { onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { get } from '../lib/api.js'
-import { ruleActions, ruleTypes, mergeRule, publishRules } from '../lib/clientRules.js'
+import { ruleActions, ruleTypes, mergeRule } from '../lib/clientRules.js'
+import { publishRules } from '../lib/publishRules.js'
 const props = defineProps({ initial: {type: Object, default: () => ({})}, existingId: {type: String, default: ''}, matched: Object, fromHistory: Boolean })
 const emit = defineEmits(['close', 'saved'])
 const dialog = ref(null), data = ref(null), saving = ref(false), error = ref('')

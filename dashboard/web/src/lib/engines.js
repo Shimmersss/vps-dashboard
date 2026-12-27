@@ -1,5 +1,6 @@
 // Pure source decisions. Xray status must never depend on sing-box health.
-export function defaultEngine(overview) {
+export function defaultEngine(overview, preferred) {
+  if (preferred === 'singbox' && overview?.singbox_enabled !== false) return 'singbox'
   return overview?.xray?.enabled ? 'xray' : 'singbox'
 }
 

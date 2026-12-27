@@ -167,8 +167,10 @@ class IngestTest(Base):
     def test_first_batch_after_reset_is_not_a_rate(self):
         live = Live(60)
         live.reset()
+        live.upsert('a', {'ip': 'ip'})
         live.apply([('a', 'ip', 'in', 'out', 10 ** 9, 10 ** 9)], 1000)
         self.assertEqual(len(live.samples), 0)
+        self.assertEqual((live.active['a']['ru'], live.active['a']['rd']), (0, 0))
         live.apply([('a', 'ip', 'in', 'out', 100, 200)], 2000)
         self.assertEqual(live.samples[-1]['down'], 200)
 
@@ -289,6 +291,8 @@ class ApiTest(Base):
         self.assertEqual(self.client.get('/monitor/api/overview').status_code, 200)
 
     def test_csv_export_guards_formulas(self):
+        for prefix in ('  ', '\t', '\r', '\n'):
+            self.assertTrue(_csv_cell(prefix + '=cmd()').startswith("'"))
         self.assertEqual(_csv_cell('=cmd()'), "'=cmd()")
         self.ctx.store.ingest(batch(event(pb.EVENT_CLOSED, 'a', conn('a', domain='=evil.com', up=1, down=1, closed=True))))
         login(self.client)

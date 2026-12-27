@@ -1,48 +1,29 @@
 <template>
   <div class="grid">
-    <section v-if="state.overview?.xray?.enabled" class="card">
-      <div class="card-head"><div><h2>Xray 节点已接入 · {{ state.overview.xray.nodes.length }} 个</h2><p>Xray 今日 {{ bytes(state.overview.xray.totals.today_upload + state.overview.xray.totals.today_download) }} · 接入后累计 {{ bytes(state.overview.xray.totals.upload + state.overview.xray.totals.download) }}。下面的逐连接统计覆盖 sing-box；Xray 的节点流量、速率和媒体出口请打开专页。</p></div><NavLink class="btn sm" to="xray">Xray 监控</NavLink></div>
-    </section>
-    <div class="grid cols-4">
-      <Kpi label="实时速率" :value="rate(liveUp + liveDown)">
-        <span class="legend-key"><i class="sw-1"></i>↓ {{ rate(liveDown) }}</span>
-        <span class="legend-key"><i class="sw-2"></i>↑ {{ rate(liveUp) }}</span>
-        <template #spark><Chart :option="sparkTotal" height="44px" label="最近两分钟速率" /></template>
-      </Kpi>
-      <Kpi label="今日流量" :value="bytes(totals.today_upload + totals.today_download)">
-        <span>↓ {{ bytes(totals.today_download) }}</span><span>↑ {{ bytes(totals.today_upload) }}</span>
-      </Kpi>
-      <Kpi label="累计流量" :value="bytes(totals.upload + totals.download)">
-        <span>{{ num(totals.connections) }} 次连接</span><span>自 {{ since }}</span>
-      </Kpi>
-      <Kpi label="在线客户端 / 连接" :value="(state.frame?.online_ips ?? 0) + ' / ' + (state.frame?.active ?? 0)">
-        <span>已记录 {{ num(totals.ips) }} 个 IP</span>
-      </Kpi>
+    <TrafficOverview :ready="liveReady" :up="state.frame?.up" :down="state.frame?.down" :history="state.samples"
+      :today-up="totals.today_upload" :today-down="totals.today_download" :total="totals.upload + totals.download"
+      :since="totals.tracking_since" online-label="在线客户端 / 连接" :online="liveReady ? state.frame.online_ips + ' / ' + state.frame.active : '—'">
+      <span>{{ num(totals.ips) }} 个 IP · {{ num(totals.connections) }} 次连接</span>
+    </TrafficOverview>
+    <div v-if="sideError" class="notice warn">{{ sideError }}</div>
+    <div class="grid distribution-row">
+      <section class="card">
+        <div class="card-head">
+          <div><h2>流量趋势</h2><p>{{ trendNote }}</p></div>
+          <div class="toolbar">
+            <Seg v-model="trendBy" :options="[{ value: 'outbound', label: '按出口' }, { value: 'inbound', label: '按入口' }, { value: '', label: '上下行' }]" label="分组" />
+            <Seg v-model="trendRange" :options="ranges" label="时间范围" />
+          </div>
+        </div>
+        <div class="card-body"><Chart v-if="trend" :option="trendChart" height="240px" label="流量趋势柱状图" replace /></div>
+      </section>
+      <TrafficShare :rows="shares" :heading="trendBy === 'inbound' ? '入口占比' : trendBy === 'outbound' ? '出口占比' : '上下行占比'" :note="ranges.find(r => r.value === trendRange).label" />
     </div>
 
     <section class="card">
       <div class="card-head">
-        <div><h2>实时吞吐</h2><p>最近 5 分钟，每秒采样；数值为代理有效载荷</p></div>
-        <Seg v-model="liveMode" :options="[{ value: 'total', label: '上下行' }, { value: 'outbound', label: '按出口' }]" label="实时视图" />
-      </div>
-      <div class="card-body"><Chart :option="realtime" height="280px" label="实时吞吐折线图" /></div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <div><h2>流量趋势</h2><p>{{ trendNote }}</p></div>
-        <div class="toolbar">
-          <Seg v-model="trendBy" :options="[{ value: 'outbound', label: '按出口' }, { value: 'inbound', label: '按入口' }, { value: '', label: '上下行' }]" label="分组" />
-          <Seg v-model="trendRange" :options="ranges" label="时间范围" />
-        </div>
-      </div>
-      <div class="card-body"><Chart v-if="trend" :option="trendChart" height="260px" label="流量趋势柱状图" replace /></div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
         <div><h2>出口节点</h2><p>{{ probeNote }}</p></div>
-        <NavLink class="btn sm" to="exits">详情</NavLink>
+        <div class="toolbar"><NavLink class="btn sm" to="reliability">可靠性</NavLink><NavLink class="btn sm" to="exits">详情</NavLink></div>
       </div>
       <div class="card-body">
         <div class="exit-grid">
@@ -55,7 +36,7 @@
             <span class="exit-ip">{{ probe(o.tag)?.exit_ip || '—' }}</span>
             <span class="small muted">{{ probe(o.tag)?.geo ? probe(o.tag).geo.location + ' · ' + probe(o.tag).geo.isp : o.type + (o.server ? ' · ' + o.server : '') }}</span>
             <div class="latency">
-              <span>当前 {{ rate(outRate(o.tag)) }}</span>
+              <span>当前 {{ liveReady ? rate(outRate(o.tag)) : '—' }}</span>
               <span v-for="(v, k) in (probe(o.tag)?.targets || {})" :key="k">{{ k }} {{ v.ok ? v.total_ms + ' ms' : '✕' }}</span>
             </div>
           </div>
@@ -99,17 +80,20 @@
 import NavLink from '../components/NavLink.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Chart from '../components/Chart.vue'
-import Kpi from '../components/Kpi.vue'
+import TrafficOverview from '../components/TrafficOverview.vue'
+import TrafficShare from '../components/TrafficShare.vue'
+import { colorFor } from '../lib/charts.js'
 import Seg from '../components/Seg.vue'
 import Status from '../components/Status.vue'
 import IpCell from '../components/IpCell.vue'
 import { state, label, outboundTags, inboundKeys } from '../lib/state.js'
 import { get } from '../lib/api.js'
 import { bytes, rate, num, datetime } from '../lib/format.js'
-import { realtimeOption, sparkOption, trendOption } from '../lib/options.js'
+import { trendOption } from '../lib/options.js'
 
 const ranges = [{ value: '24h', label: '24 小时' }, { value: '7d', label: '7 天' }, { value: '30d', label: '30 天' }]
-const liveMode = ref('total')
+const trendError = ref('')
+const sideError = ref('')
 const trendBy = ref('outbound')
 const trendRange = ref('24h')
 const trend = ref(null)
@@ -118,16 +102,22 @@ const topDomains = ref([])
 const topIps = ref([])
 
 const totals = computed(() => state.overview?.totals || { upload: 0, download: 0, today_upload: 0, today_download: 0, connections: 0, ips: 0 })
-const since = computed(() => totals.value.tracking_since ? datetime(totals.value.tracking_since).slice(0, 10) : '—')
-const liveUp = computed(() => state.frame?.up || 0)
-const liveDown = computed(() => state.frame?.down || 0)
+const liveReady = computed(() => !!state.frame && state.frame.health?.connected !== false && state.link !== 'offline')
 const outbounds = computed(() => state.overview?.topology?.outbounds || [])
 
-const sparkTotal = computed(() => sparkOption(state.tokens, state.samples.slice(-120).map(s => s.up + s.down), state.tokens.down))
-const realtime = computed(() => realtimeOption(state.tokens, state.samples, liveMode.value, outboundTags(), tag => label('outbound', tag)))
 const trendKeys = computed(() => trendBy.value === 'inbound' ? inboundKeys() : outboundTags())
 const trendChart = computed(() => trendOption(state.tokens, trend.value, trendKeys.value, k => label(trendBy.value === 'inbound' ? 'inbound' : 'outbound', k), { split: !trendBy.value }))
+const shares = computed(() => {
+  const data = trend.value?.series || []
+  const sum = values => values.reduce((a,b) => a+b, 0)
+  if (!trendBy.value) return ['down','up'].map((key,i) => ({
+    label: i ? '上传' : '下载', value: sum(data.map(s => sum(s[key]))),
+  }))
+  return data.map(s => ({ label: label(trendBy.value, s.key), value: sum(s.up) + sum(s.down),
+    color: colorFor(state.tokens, trendKeys.value, s.key) }))
+})
 const trendNote = computed(() => {
+  if (trendError.value) return trendError.value
   const d = trend.value
   if (!d) return '加载中…'
   const unit = d.step >= 3600 ? (d.step / 3600) + ' 小时' : (d.step / 60) + ' 分钟'
@@ -147,16 +137,24 @@ const pct = (r, list) => {
   return Math.max(2, (r.upload + r.download) * 100 / max) + '%'
 }
 
+let requestId = 0
 async function loadTrend() {
-  trend.value = await get('api/series', { range: trendRange.value, by: trendBy.value })
+  const id = ++requestId
+  try {
+    const result = await get('api/series', { range: trendRange.value, by: trendBy.value })
+    if (id === requestId) { trend.value = result; trendError.value = '' }
+  } catch (e) { if (id === requestId) trendError.value = '趋势加载失败，' + e.message }
 }
 async function loadSide() {
-  const [p, d, i] = await Promise.all([get('api/probes', { hours: 1 }), get('api/top', { by: 'domain', range: '24h', limit: 8 }), get('api/top', { by: 'ip', range: '24h', limit: 6 })])
-  probes.value = p.latest
-  topDomains.value = d.rows
-  topIps.value = i.rows
+  try {
+    const [p, d, i] = await Promise.all([get('api/probes', { hours: 1 }), get('api/top', { by: 'domain', range: '24h', limit: 8 }), get('api/top', { by: 'ip', range: '24h', limit: 6 })])
+    probes.value = p.latest
+    topDomains.value = d.rows
+    topIps.value = i.rows
+    sideError.value = ''
+  } catch (e) { sideError.value = '出口与排行更新失败，' + e.message }
 }
-watch([trendBy, trendRange], loadTrend)
+watch([trendBy, trendRange], () => { trend.value = null; loadTrend() })
 let timer = null
 onMounted(() => {
   loadTrend()

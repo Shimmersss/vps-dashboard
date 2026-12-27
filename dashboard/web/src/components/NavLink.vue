@@ -1,5 +1,5 @@
 <template>
-  <a :href="href" @click.prevent="navigate"><slot /></a>
+  <a :href="href" @click="navigate"><slot /></a>
 </template>
 
 <script setup>
@@ -12,7 +12,9 @@ const href = computed(() => {
   const qs = new URLSearchParams(Object.entries(props.query).filter(([, v]) => v)).toString()
   return '#/' + props.to + (qs ? '?' + qs : '')
 })
-function navigate() {
+function navigate(event) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
   emit('navigate')
   go(props.to, props.query)
 }

@@ -91,6 +91,17 @@ class DashboardTest(unittest.TestCase):
         self.assertIsNone(x['nodes'][0]['down_rate'])
         self.assertFalse(x['instances'][0]['connected'])
 
+    def test_node_only_excludes_legacy_user_quota_alerts_from_history(self):
+        self.ctx.alerts._sync({'xray:quota:old': ('quota', 'warning', 'legacy@example.test')})
+        self.ctx.alerts._sync({})
+        self.assertIn(b'legacy@example.test', self.client.get('/monitor/api/alerts?engine=xray').data)
+        self.ctx.settings.values['xray']['node_only'] = True
+        for url in ('alerts', 'alerts?engine=xray', 'reliability?engine=xray&range=24h'):
+            r = self.client.get('/monitor/api/' + url)
+            self.assertEqual(r.status_code, 200)
+            self.assertNotIn(b'legacy@example.test', r.data)
+        self.assertEqual(len(self.ctx.alerts.recent()), 1)
+
     def test_node_only_details_hide_user_and_outbound_data_without_deleting_history(self):
         self.ctx.settings.values['xray']['node_only'] = True
         ledger = self.ctx.xray.ledger

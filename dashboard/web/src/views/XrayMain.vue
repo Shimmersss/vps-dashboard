@@ -1,6 +1,12 @@
 <template>
   <div class="grid" data-engine="xray" :data-view="section">
-    <section class="card">
+    <div v-if="section === 'overview'" class="toolbar overview-tools">
+      <span class="small muted">Xray 原生入站统计</span>
+      <select v-model="state.xrayInstance" class="input" aria-label="Xray 实例">
+        <option value="">全部 Xray</option><option v-for="i in data?.instances || []" :key="i.id" :value="i.id">{{ i.label }}</option>
+      </select>
+    </div>
+    <section v-else class="card">
       <div class="card-head">
         <div><h2>{{ headings[section] || 'Xray 监控' }}</h2><p>{{ descriptions[section] }}</p></div>
         <div class="toolbar">
@@ -12,7 +18,13 @@
     </section>
     <p v-if="!data" class="muted">正在连接 Xray…</p>
 
-    <template v-if="data && ['overview', 'live', 'xray'].includes(section)">
+    <TrafficOverview v-if="data && section === 'overview'" xray :ready="ratesReady" :up="totals.up" :down="totals.down"
+      :history="sampleRows" :today-up="totals.todayUp" :today-down="totals.todayDown" :total="totals.total" :since="since * 1000"
+      :online-label="nodeOnly ? '在线节点' : '在线用户 / 总用户'" :online="nodeOnly ? activity.label : onlineUsers == null ? '—' : onlineUsers + ' / ' + users.length">
+      <span v-if="nodeOnly">近 60 秒有入站流量 · {{ activity.unknown }} 个未知</span>
+      <span v-else>{{ nodes.length }} 个节点 · {{ instances.filter(i => i.connected).length }} / {{ instances.length }} 个实例已连接</span>
+    </TrafficOverview>
+    <template v-if="data && ['live', 'xray'].includes(section)">
       <div class="grid cols-4">
         <Kpi label="Xray 实时速率" :value="ratesReady ? rate(totals.up + totals.down) : '—'"><span v-if="ratesReady">↓ {{ rate(totals.down) }} · ↑ {{ rate(totals.up) }}</span><span v-else>等待连续有效采样</span></Kpi>
         <Kpi label="Xray 今日流量" :value="bytes(totals.today)"><span>仅原生入站字节，不重复叠加出站</span></Kpi>
@@ -27,10 +39,13 @@
     </template>
 
     <template v-if="data && section === 'overview'">
-      <section class="card">
-        <div class="card-head"><div><h2>流量趋势</h2><p>{{ stepNote }}。只展示实际采样，不回填接入前历史。</p></div></div>
-        <div class="card-body"><Chart :option="trafficChart" height="250px" label="Xray 流量趋势" replace /></div>
-      </section>
+      <div class="grid distribution-row">
+        <section class="card">
+          <div class="card-head"><div><h2>流量趋势</h2><p>{{ stepNote }}</p></div><Seg v-model="span" :options="ranges" label="时间范围" /></div>
+          <div class="card-body"><Chart v-if="minuteRows.length" :option="trafficChart" height="240px" label="Xray 流量趋势" replace /><div v-else class="empty">暂无采样记录</div></div>
+        </section>
+        <TrafficShare heading="今日入站占比" note="按节点 · 站点时区" :rows="nodeShares" />
+      </div>
       <div class="grid cols-2">
         <section class="card"><div class="card-head"><h2>实例状态</h2></div><div class="card-body grid"><div v-for="i in instances" :key="i.id" class="toolbar"><Status :kind="i.connected ? 'good' : 'bad'" :text="i.label + (i.connected ? ' · 已连接' : ' · 采集中断')" /><span class="small muted">{{ nodes.filter(n => n.instance === i.id).length }} 个节点 · {{ i.error || '原生统计正常' }}</span></div></div></section>
         <section class="card"><div class="card-head"><h2>{{ nodeOnly ? '节点活动与出口' : '在线来源与出口' }}</h2></div><div class="card-body"><p v-if="nodeOnly">{{ activity.active == null ? '等待有效采样' : activity.active + ' 个节点近期有流量' }} · {{ activity.unknown }} 个节点状态未知。</p><p v-if="nodeOnly" class="small muted">按节点自身入站流量判断；无近期流量不代表连接已断开。</p><p v-if="!nodeOnly">核心当前提供 <b>{{ sources.length }}</b> 个来源地址，覆盖 {{ supportedNodes }} / {{ nodes.length }} 个节点。</p><p v-if="!nodeOnly" class="small muted">未提供列表的节点不计作无人在线；经过 CDN/Nginx 时，来源可能是边缘地址。</p><p>实测出口 {{ uniqueExits.length }} 个 · {{ exits.filter(o => o.exit_ip).length }} / {{ exits.length }} 条出站有成功回显。</p></div></section>
@@ -113,7 +128,10 @@ import { state, refreshXray, toast } from '../lib/state.js'
 import { get, post, put } from '../lib/api.js'
 import { bytes, rate, datetime, duration, esc } from '../lib/format.js'
 import { echarts } from '../lib/charts.js'
+import { xraySeries } from '../lib/xraySeries.js'
 import Chart from '../components/Chart.vue'
+import TrafficOverview from '../components/TrafficOverview.vue'
+import TrafficShare from '../components/TrafficShare.vue'
 import DataTable from '../components/DataTable.vue'
 import Kpi from '../components/Kpi.vue'
 import NavLink from '../components/NavLink.vue'
@@ -156,7 +174,7 @@ const outboundRows = computed(() => (data.value?.outbound_stats || []).filter(o 
 const uniqueExits = computed(() => [...new Set(exits.value.map(o => o.exit_ip).filter(Boolean))])
 const since = computed(() => nodes.value.length ? Math.min(...nodes.value.map(n => n.since)) : 0)
 const ratesReady = computed(() => !state.xrayError && nodes.value.length > 0 && nodes.value.every(n => n.fresh && n.up_rate != null && n.down_rate != null))
-const totals = computed(() => nodes.value.reduce((t, n) => ({ total: t.total + n.upload + n.download, today: t.today + n.today_upload + n.today_download, up: t.up + (n.up_rate || 0), down: t.down + (n.down_rate || 0) }), { total: 0, today: 0, up: 0, down: 0 }))
+const totals = computed(() => nodes.value.reduce((t, n) => ({ total: t.total + n.upload + n.download, today: t.today + n.today_upload + n.today_download, todayUp: t.todayUp + n.today_upload, todayDown: t.todayDown + n.today_download, up: t.up + (n.up_rate || 0), down: t.down + (n.down_rate || 0) }), { total: 0, today: 0, todayUp: 0, todayDown: 0, up: 0, down: 0 }))
 const outMap = computed(() => Object.fromEntries((data.value?.outbounds || []).map(o => [o.key, o])))
 const nodeMap = computed(() => Object.fromEntries((data.value?.nodes || []).map(n => [n.key, n])))
 const instanceLabel = id => data.value?.instances.find(i => i.id === id)?.label || id
@@ -193,22 +211,22 @@ function capabilityRows(id) {
     ['访问控制', data.value?.capabilities?.access_control ? 'iptables · 公网入站端口' : '未启用']]
 }
 
-function lineChart(rows, keys, names, format = bytes, type = 'line') {
-  const t = state.tokens
-  return { animation: false, color: [t.up, t.down], legend: { data: names, textStyle: { color: t.ink } }, grid: { left: 68, right: 18, top: 34, bottom: 30 }, tooltip: { trigger: 'axis' }, xAxis: { type: 'time', axisLabel: { color: t.muted } }, yAxis: { type: 'value', axisLabel: { color: t.muted, formatter: v => format(v) }, splitLine: { lineStyle: { color: t.grid } } }, series: keys.map((key, i) => ({ name: names[i], type, showSymbol: false, connectNulls: false, stack: type === 'bar' ? 'bytes' : undefined, data: rows.map(row => [row.t, row[key]]) })) }
-}
-const liveChart = computed(() => lineChart((data.value?.realtime || []).map(r => ({ t: r.t, ...(selected.value ? r.instances?.[selected.value] || { up: null, down: null } : r) })), ['up', 'down'], ['上传', '下载'], rate))
+const nodeShares = computed(() => nodes.value.map(n => ({ label: n.label, value: n.today_upload + n.today_download })))
+const sampleRows = computed(() => (data.value?.realtime || []).map(r => ({
+  t: r.t, ...(selected.value ? r.instances?.[selected.value] || { up: null, down: null } : r),
+})))
+const liveChart = computed(() => xraySeries(state.tokens, sampleRows.value, ['up', 'down'], ['上传', '下载'], rate))
 const trafficChart = computed(() => {
   const grouped = new Map()
   for (const r of minuteRows.value) { const a = grouped.get(r.ts) || { t: r.ts * 1000, upload: 0, download: 0 }; a.upload += r.upload; a.download += r.download; grouped.set(r.ts, a) }
-  return lineChart([...grouped.values()], ['upload', 'download'], ['上传', '下载'], bytes, 'bar')
+  return xraySeries(state.tokens, [...grouped.values()], ['upload', 'download'], ['上传', '下载'], bytes, 'bar', detail.value?.sample_step * 1000)
 })
 const dailyChart = computed(() => {
   const grouped = new Map()
   for (const r of dailyRows.value) { const a = grouped.get(r.day) || { t: Date.parse(r.day + 'T00:00:00'), upload: 0, download: 0 }; a.upload += r.upload; a.download += r.download; grouped.set(r.day, a) }
-  return lineChart([...grouped.values()].sort((a, b) => a.t - b.t), ['upload', 'download'], ['上传', '下载'], bytes, 'bar')
+  return xraySeries(state.tokens, [...grouped.values()].sort((a, b) => a.t - b.t), ['upload', 'download'], ['上传', '下载'], bytes, 'day')
 })
-const nicChart = computed(() => lineChart(network.value?.live || [], ['rx', 'tx'], ['网卡接收', '网卡发送'], rate))
+const nicChart = computed(() => xraySeries(state.tokens, network.value?.live || [], ['rx', 'tx'], ['网卡接收', '网卡发送'], rate))
 const topologyChart = computed(() => {
   const labels = new Map(), edges = new Map()
   function link(a, an, b, bn, value) { labels.set(a, an); labels.set(b, bn); const key = a + '\n' + b; const edge = edges.get(key) || { source: a, target: b, value: 0 }; edge.value += value; edges.set(key, edge) }
@@ -229,7 +247,7 @@ const mapChart = computed(() => ({
 
 let detailBusy = false
 async function loadDetails() {
-  if (detailBusy || !['overview', 'history', 'daily', 'exits'].includes(props.section)) return
+  if (disposed || detailBusy || !['overview', 'history', 'daily', 'exits'].includes(props.section)) return
   detailBusy = true
   const requested = span.value
   try { const d = await get('api/xray/details', { range: requested }); if (requested === span.value) detail.value = d } catch (e) { toast(e.message, 'error') } finally { detailBusy = false; if (requested !== span.value) loadDetails() }
@@ -257,11 +275,12 @@ onMounted(async () => {
   }
   if (!disposed) timer = setInterval(() => { if (!document.hidden) loadDetails() }, 15000)
 })
-watch(span, loadDetails)
+watch(span, () => { detail.value = null; loadDetails() })
 onBeforeUnmount(() => { disposed = true; clearInterval(timer); clearInterval(networkTimer) })
 </script>
 
 <style scoped>
+.overview-tools { justify-content:space-between; }
 .field { display: grid; gap: 6px; }
 .field .input { width: 100%; }
 </style>

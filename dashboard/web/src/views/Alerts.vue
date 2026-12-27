@@ -1,6 +1,35 @@
 <template>
   <div class="grid">
     <section class="card">
+      <div class="card-head">
+        <div><h2>当前告警</h2><p>条件恢复后自动关闭。阈值可在“系统与设置”中调整；配置 Webhook 后新告警会推送通知。</p></div>
+        <div class="toolbar">
+          <NavLink to="reliability" class="btn sm">出口故障回溯</NavLink>
+          <button v-if="open.some(a => !a.acked)" class="btn sm" type="button" :disabled="saving" @click="ack()">全部标为已读</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div v-if="error" class="notice bad" role="alert">告警更新失败，{{ error }}</div>
+        <div v-else-if="!loaded" class="muted">正在读取告警…</div>
+        <div v-else-if="!open.length" class="status good"><Icon name="check" />当前没有触发告警</div>
+        <div v-for="a in open" :key="a.id" class="notice" :class="a.level === 'critical' ? 'bad' : a.level === 'warning' ? 'warn' : ''">
+          <Icon :name="a.level === 'info' ? 'check' : 'warn'" />
+          <div><b>{{ levelText(a.level) }}</b> · {{ a.message }}<span class="sub">{{ datetime(a.opened * 1000) }}{{ a.acked ? ' · 已读' : '' }}</span></div>
+          <button v-if="!a.acked" class="btn sm ghost" type="button" :disabled="saving" @click="ack(a.id)">已读</button>
+        </div>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-head"><div><h2>告警记录</h2><p>最近 100 条。</p></div></div>
+      <div class="card-body flush">
+        <DataTable :columns="columns" :rows="recent" sort="opened">
+          <template #cell-level="{ row }"><span class="tag" :class="row.level === 'critical' ? 'bad' : row.level === 'warning' ? 'warn' : ''">{{ levelText(row.level) }}</span></template>
+          <template #cell-opened="{ row }">{{ datetime(row.opened * 1000) }}</template>
+          <template #cell-resolved="{ row }">{{ row.resolved ? datetime(row.resolved * 1000) : '进行中' }}</template>
+        </DataTable>
+      </div>
+    </section>
+    <section class="card">
       <div class="card-head"><div><h2>国内入口 HTTPS 检测</h2><p>{{ mainland.scope || '公开大陆节点检测入口 HTTPS；不代表完整订阅下载或代理协议握手。' }}</p></div><span class="tag">Globalping · {{ mainland.enabled ? '已开启' : '未开启' }}</span></div>
       <div class="card-body">
         <p class="muted">电信、联通、移动分别累计失败；连续 {{ mainland.failures || 2 }} 轮触发，真实恢复后关闭。间隔 {{ (mainland.interval || 600) / 60 }} 分钟，缺失、离线或检测服务异常显示未知。</p>
@@ -15,57 +44,52 @@
         </DataTable>
       </div>
     </section>
-    <section class="card">
-      <div class="card-head">
-        <div><h2>当前告警</h2><p>条件恢复后自动关闭。阈值可在“系统与设置”中调整；配置 Webhook 后新告警会推送通知。</p></div>
-        <button v-if="open.length" class="btn sm" type="button" @click="ack()">全部标为已读</button>
-      </div>
-      <div class="card-body">
-        <div v-if="!open.length" class="status good"><Icon name="check" />当前没有触发告警</div>
-        <div v-for="a in open" :key="a.id" class="notice" :class="a.level === 'critical' ? 'bad' : a.level === 'warning' ? 'warn' : ''">
-          <Icon :name="a.level === 'info' ? 'check' : 'warn'" />
-          <div><b>{{ levelText(a.level) }}</b> · {{ a.message }}<span class="sub">{{ datetime(a.opened * 1000) }}{{ a.acked ? ' · 已读' : '' }}</span></div>
-          <button v-if="!a.acked" class="btn sm ghost" type="button" @click="ack(a.id)">已读</button>
-        </div>
-      </div>
-    </section>
-    <section class="card">
-      <div class="card-head"><div><h2>告警记录</h2><p>最近 100 条。</p></div></div>
-      <div class="card-body flush">
-        <DataTable :columns="columns" :rows="recent" sort="opened">
-          <template #cell-level="{ row }"><span class="tag" :class="row.level === 'critical' ? 'bad' : row.level === 'warning' ? 'warn' : ''">{{ levelText(row.level) }}</span></template>
-          <template #cell-opened="{ row }">{{ datetime(row.opened * 1000) }}</template>
-          <template #cell-resolved="{ row }">{{ row.resolved ? datetime(row.resolved * 1000) : '进行中' }}</template>
-        </DataTable>
-      </div>
-    </section>
   </div>
 </template>
 
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue'
 import DataTable from '../components/DataTable.vue'
+import NavLink from '../components/NavLink.vue'
 import Icon from '../components/Icon.vue'
 import { get, post } from '../lib/api.js'
 import { datetime } from '../lib/format.js'
 import { refreshOverview, state, toast } from '../lib/state.js'
 
 const open = ref([])
+const loaded = ref(false)
+const saving = ref(false)
+const error = ref('')
 const recent = ref([])
 const mainland = ref({})
 const mainlandColumns = [{ key: 'label', label: '入口' }, { key: 'isp', label: '运营商' }, { key: 'city', label: '探测城市' }, { key: 'resolver', label: '解析器' }, { key: 'ok', label: '结果' }, { key: 'failures', label: '连续失败' }, { key: 'error', label: '说明', class: 'wrap' }, { key: 'at', label: '检测时间' }]
 const fresh = row => Date.now() / 1000 - row.at <= Math.max(1800, (mainland.value.interval || 600) * 3)
 const columns = [{ key: 'level', label: '级别' }, { key: 'message', label: '内容', class: 'wrap' }, { key: 'opened', label: '开始' }, { key: 'resolved', label: '恢复' }]
 const levelText = l => ({ critical: '严重', warning: '警告', info: '提示' }[l] || l)
+let ticket = 0
 async function load() {
-  try { const d = await get('api/alerts', { engine: state.engine }); open.value = d.open; recent.value = d.recent; mainland.value = d.reachability || {} } catch (e) { toast(e.message, 'error') }
+  const id = ++ticket
+  try {
+    const data = await get('api/alerts', { engine: state.engine })
+    if (id !== ticket) return
+    open.value = data.open
+    recent.value = data.recent
+    mainland.value = data.reachability || {}
+    loaded.value = true
+    error.value = ''
+  } catch (e) {
+    if (id === ticket) error.value = e.message
+  }
 }
 async function ack(id) {
-  await post('api/alerts/ack', { ...(id ? { id } : {}), engine: state.engine })
-  await load()
-  refreshOverview()
+  saving.value = true
+  try {
+    await post('api/alerts/ack', { ...(id ? { id } : {}), engine: state.engine })
+    await Promise.all([load(), refreshOverview()])
+  } catch (e) { toast(e.message, 'error') }
+  finally { saving.value = false }
 }
 let timer
-onMounted(() => { load(); timer = setInterval(load, 15000) })
-onUnmounted(() => clearInterval(timer))
+onMounted(() => { load(); timer = setInterval(() => { if (!document.hidden && !saving.value) load() }, 15000) })
+onUnmounted(() => { ticket++; clearInterval(timer) })
 </script>

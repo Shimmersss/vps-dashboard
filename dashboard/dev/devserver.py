@@ -23,6 +23,8 @@ import threading
 import time
 from pathlib import Path
 
+from werkzeug.serving import make_server
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ.setdefault('JOYSOL_TEST', '1')
@@ -58,7 +60,7 @@ def seed(ctx, rng):
         inbound = rng.choices(INBOUNDS, [3, 6, 1])[0]
         domain = rng.choice(DOMAINS['ai' if rng.random() < 0.35 else 'other'])
         out, rule = route(inbound, domain)
-        down = int(rng.lognormvariate(12, 1.6))
+        down = int(rng.lognormvariate(18, 1.05))
         up = int(down * rng.uniform(0.02, 0.2))
         rows.append(('s%d' % n, ip, domain, 'tcp/tls', 'vless/' + inbound, out, at * 1000, (at + 30) * 1000, up, down, (at + 30) * 1000, 0, rule, out, domain + ':443', '', ''))
     c.execute('BEGIN')
@@ -76,11 +78,13 @@ def seed(ctx, rng):
     c.execute('INSERT INTO ip_totals SELECT ip,COUNT(*),SUM(upload),SUM(download),MIN(started),MAX(seen) FROM connections GROUP BY ip')
     c.execute('INSERT INTO history_groups SELECT ip,domain,protocol,inbound,COUNT(*),SUM(upload),SUM(download),MIN(started),MAX(seen),GROUP_CONCAT(DISTINCT outbound) FROM connections GROUP BY 1,2,3,4')
     c.execute("UPDATE meta SET value=? WHERE key='tracking_since'", (str((now - 7 * 86400) * 1000),))
+    c.execute("UPDATE meta SET value=? WHERE key='series_since'", (str(now - 86400),))
+    c.execute("UPDATE meta SET value='0' WHERE key='series_estimated_before'")
     exits = {'direct': '8.8.4.4', 'decodo-us-10003': '198.51.100.44', 'oxylabs-8001': '198.51.100.146'}
     for k in range(0, 24 * 12):
         at = now - k * 300
         for out, ip in exits.items():
-            for target, base in (('trace', 180), ('chatgpt', 260), ('claude', 300)):
+            for target, base in (('trace', 180), ('Instagram', 260), ('YouTube', 300), ('Facebook', 240)):
                 ok = rng.random() > 0.03
                 exit_ip = ip if k > 40 or out != 'decodo-us-10003' else '198.51.100.45'
                 c.execute('INSERT INTO probes VALUES(?,?,?,?,?,?,?,?,?,?)', (at, out, target, int(ok), exit_ip if ok else '', 'LAX', 'US',
@@ -147,6 +151,7 @@ def simulate(ctx, rng):
     alive = {}
     n = 0
     ctx.store.ingest(pb.ConnectionEvents(reset=True))
+    time.sleep(1)  # the first generated batch covers one second too
     while True:
         events = []
         while len(alive) < 28 or rng.random() < 0.3:
@@ -219,7 +224,7 @@ def xray_traffic(ports):
     while True:
         for weight, port in zip((1, 3), ports):
             for _ in range(weight):
-                subprocess.run(['curl', '-s', '-o', '/dev/null', '--max-time', '5', '--proxy', 'socks5h://127.0.0.1:%d' % port,
+                subprocess.run(['curl', '-q', '--noproxy', '', '-s', '-o', '/dev/null', '--max-time', '5', '--proxy', 'socks5h://127.0.0.1:%d' % port,
                                 'http://127.0.0.1:%d/' % server.server_port], check=False)
         time.sleep(2)
 
@@ -230,6 +235,8 @@ def main():
     parser.add_argument('--geo-dir', default=os.environ.get('JOYSOL_DEV_GEO', ''))
     parser.add_argument('--xray', default=os.environ.get('JOYSOL_DEV_XRAY', ''), help='local Xray binary for the Xray preview')
     args = parser.parse_args()
+    if args.port == 0:
+        args.port = free_port()
     root = Path(tempfile.mkdtemp(prefix='joysol-dev-'))
     atexit.register(shutil.rmtree, root, True)
     salt = os.urandom(16).hex()
@@ -237,7 +244,7 @@ def main():
         'username': 'dev', 'salt': salt, 'api_secret': 'dev' * 10, 'origin_guard': 'dev' * 20,
         'password_hash': hashlib.pbkdf2_hmac('sha256', b'dev-password', bytes.fromhex(salt), 600000).hex()}))
     values = {
-        'site': {'public_url': 'http://localhost:%d' % args.port, 'base_path': '/monitor', 'title': 'Joysol 节点管理 · 本地预览',
+        'site': {'public_url': 'http://localhost:%d' % args.port, 'base_path': '/monitor', 'title': '节点监控 · 本地预览',
                  'cookie_name': 'joysol_dev_session', 'cookie_secure': False},
         'paths': {'data_dir': str(root / 'data')},
         'singbox': {'config_path': str(HERE.parent / 'tests/fixtures/singbox.json')},
@@ -268,15 +275,20 @@ def main():
     seed_network(ctx, rng)
     ctx.quality.runner = lambda: fake_ss(rng)
     ctx.quality.upstreams = lambda: UPSTREAMS
-    for target in (lambda: simulate(ctx, rng), lambda: fake_nic(ctx, proc), ctx._ticker, ctx._maintenance):
+    for target in (lambda: simulate(ctx, rng), lambda: fake_nic(ctx, proc), ctx._ticker, ctx._maintenance, lambda: ctx.resources.run(ctx.stop)):
         threading.Thread(target=target, daemon=True).start()
     if xray_ports:
         # No systemd here: one process generation for the preview core.
         ctx.xray.generation_fn = lambda instance: 'dev'
         threading.Thread(target=ctx.xray.run, daemon=True).start()
         threading.Thread(target=xray_traffic, args=(xray_ports,), daemon=True).start()
+    server = make_server('127.0.0.1', args.port, app, threaded=True)
     print('Preview: http://localhost:%d/monitor/  (dev / dev-password)' % args.port, flush=True)
-    app.run(host='127.0.0.1', port=args.port, threaded=True, use_reloader=False)
+    try:
+        server.serve_forever()
+    finally:
+        ctx.stop.set()
+        server.server_close()
 
 
 if __name__ == '__main__':

@@ -8,6 +8,20 @@
 import { computed } from 'vue'
 
 const ICONS = {
+  menu: ['M3 6h18M3 12h18M3 18h18'],
+  panel: ['M3 4h18v16H3zM9 4v16'],
+  cpu: ['M5 5h14v14H5zM9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
+  storage: ['M3 15l3-11h12l3 11v5H3zM3 14h18M16 17h1'],
+  server: ['M3 4h18v6H3zM3 14h18v6H3zM7 7h.5M7 17h.5'],
+  insights: ['M4 4v16h17M8 15l4-5 3 2 6-7', 'M16 5h5v5'],
+  reliability: ['M20 8a9 9 0 0 0-16 0M4 16a9 9 0 0 0 16 0M2 12h6l2-4 4 8 2-4h6'],
+  rules: ['M4 6h16M4 12h12M4 18h8M16 18l2 2 4-5'],
+  right: ['M9 5l7 7-7 7'],
+  clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M12 7v5l3 2'],
+  transfer: ['M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4'],
+  layers: ['M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5'],
+  speed: ['M3 18a10 10 0 1 1 18 0H3zM12 15l5-6'],
+
   overview: ['M3 13h8V3H3z', 'M13 21h8V11h-8z', 'M13 3h8v6h-8z', 'M3 21h8v-6H3z'],
   live: ['M3 12h4l3-8 4 16 3-8h4'],
   topology: ['M5 6a2 2 0 1 0 0-.01', 'M19 6a2 2 0 1 0 0-.01', 'M12 19a2 2 0 1 0 0-.01', 'M7 6h10', 'M6 8l5 9', 'M18 8l-5 9'],

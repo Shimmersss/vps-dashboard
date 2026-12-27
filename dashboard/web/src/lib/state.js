@@ -4,6 +4,7 @@ import { defaultEngine } from './engines.js'
 
 export const state = reactive({
   overview: null,
+  overviewError: '',
   engine: 'singbox',
   engineInitialized: false,
   xray: null,
@@ -25,15 +26,25 @@ export function toast(message, kind = 'info') {
   setTimeout(() => { state.toasts = state.toasts.filter(t => t.id !== id) }, kind === 'error' ? 6000 : 3500)
 }
 
-export async function refreshOverview() {
+export const engineKey = () => 'joysol:engine:' + JSON.stringify([state.overview?.base, state.overview?.user])
+let overviewRequest = null
+export function refreshOverview() {
+  if (!overviewRequest) overviewRequest = fetchOverview().finally(() => { overviewRequest = null })
+  return overviewRequest
+}
+
+async function fetchOverview() {
   try {
     state.overview = await get('api/overview')
-    if (!state.engineInitialized) {
-      state.engine = defaultEngine(state.overview)
+    state.overviewError = ''
+    if (!state.engineInitialized || (state.engine === 'xray' ? !state.overview.xray?.enabled : state.overview.singbox_enabled === false)) {
+      let preferred
+      try { preferred = sessionStorage.getItem(engineKey()) } catch { /* storage disabled */ }
+      state.engine = defaultEngine(state.overview, preferred)
       state.engineInitialized = true
     }
   } catch (e) {
-    toast(e.message, 'error')
+    state.overviewError = e.message
   }
   return state.overview
 }

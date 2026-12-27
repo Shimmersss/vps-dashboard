@@ -7,6 +7,7 @@ bytes feed the instance totals, so the same traffic is never added twice.
 """
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
+from contextlib import contextmanager
 import ipaddress
 import json
 import os
@@ -191,7 +192,7 @@ class Ledger:
         self.lock = threading.RLock()
         self.settings = settings
         settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = settings.data_dir / 'xray-traffic.sqlite3'
+        path = self.path = settings.data_dir / 'xray-traffic.sqlite3'
         fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
         os.close(fd)
         os.chmod(path, 0o600)
@@ -211,6 +212,18 @@ CREATE TABLE IF NOT EXISTS probes(instance TEXT,tag TEXT,at INTEGER,result TEXT,
 CREATE TABLE IF NOT EXISTS probe_history(instance TEXT,tag TEXT,at INTEGER,result TEXT,PRIMARY KEY(instance,tag,at));
 CREATE INDEX IF NOT EXISTS xray_probe_history_time ON probe_history(at);
 ''')
+
+    @contextmanager
+    def readonly(self):
+        """Keep analytics on a consistent WAL snapshot without holding the collector lock."""
+        uri = self.path.resolve().as_uri() + '?mode=ro'
+        reader = sqlite3.connect(uri, uri=True, isolation_level=None)
+        try:
+            reader.row_factory = sqlite3.Row
+            reader.execute('BEGIN DEFERRED')
+            yield reader
+        finally:
+            reader.close()
 
     # kind -> (baseline table, daily table); only inbound bytes feed the per-instance minute series.
     KINDS = {'inbound': ('counters', 'daily'), 'user': ('user_counters', 'user_daily'), 'outbound': ('out_counters', 'out_daily')}
@@ -300,12 +313,12 @@ CREATE INDEX IF NOT EXISTS xray_probe_history_time ON probe_history(at);
             return [dict(r) for r in self.db.execute('SELECT instance,tag email,up+down total FROM user_daily WHERE day=?', (day,))]
 
     def details(self, since, first_day, step=60):
-        with self.lock:
-            daily = [dict(r) for r in self.db.execute('SELECT day,instance,tag,up upload,down download FROM daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
-            user_daily = [dict(r) for r in self.db.execute('SELECT day,instance,tag email,up upload,down download FROM user_daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
-            out_daily = [dict(r) for r in self.db.execute('SELECT day,instance,tag,up upload,down download FROM out_daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
-            minutes = [dict(r) for r in self.db.execute('SELECT (ts/?)*? ts,instance,SUM(up) upload,SUM(down) download FROM minute WHERE ts>=? GROUP BY 1,2 ORDER BY 1', (step, step, since))]
-            probes = [dict(r) for r in self.db.execute('SELECT instance,tag,at,result FROM probe_history WHERE at>=? ORDER BY at DESC LIMIT 1501', (since,))]
+        with self.readonly() as reader:
+            daily = [dict(r) for r in reader.execute('SELECT day,instance,tag,up upload,down download FROM daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
+            user_daily = [dict(r) for r in reader.execute('SELECT day,instance,tag email,up upload,down download FROM user_daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
+            out_daily = [dict(r) for r in reader.execute('SELECT day,instance,tag,up upload,down download FROM out_daily WHERE day>=? ORDER BY day DESC,instance,tag', (first_day,))]
+            minutes = [dict(r) for r in reader.execute('SELECT (ts/?)*? ts,instance,SUM(up) upload,SUM(down) download FROM minute WHERE ts>=? GROUP BY 1,2 ORDER BY 1', (step, step, since))]
+            probes = [dict(r) for r in reader.execute('SELECT instance,tag,at,result FROM probe_history WHERE at>=? ORDER BY at DESC LIMIT 1501', (since,))]
         truncated = len(probes) > 1500
         probes = [{k: v for k, v in row.items() if k != 'result'} | json.loads(row['result']) for row in probes[:1500]]
         return {'daily': daily, 'user_daily': user_daily, 'outbound_daily': out_daily, 'minutes': minutes, 'sample_step': step, 'probe_history': probes, 'probe_history_truncated': truncated}

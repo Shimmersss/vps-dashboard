@@ -49,7 +49,7 @@ class Live:
                 conn = self.active.get(cid)
                 if conn is not None:
                     elapsed = max(0.25, (now_ms - conn.get('updated', now_ms)) / 1000) if conn.get('updated') else 1.0
-                    conn['ru'], conn['rd'] = du / elapsed, dd / elapsed
+                    conn['ru'], conn['rd'] = (0.0, 0.0) if skip or previous is None else (du / elapsed, dd / elapsed)
                     conn['updated'] = now_ms
             if skip or previous is None:
                 return

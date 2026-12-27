@@ -76,7 +76,7 @@ sudo bash bootstrap.sh --source-dir /上传的完整仓库
 
 协议增删可通过对应入站文件操作；复杂 WS/CDN/Argo、端口跳跃、内核/BBR/DD 和卸载使用 [原脚本高级说明](https://github.com/fscarmen/sing-box/tree/2dd34b2d5a9c14b85d4a0a737267d05353eb1948)。WS/CDN 域名和回源需事先配置。不要同时在 shell 菜单和网页修改配置。
 
-Xray 的配置路径、支持协议、双核心共存与独立订阅见 [Xray 部署与管理](docs/XRAY-DEPLOY.md)。网页“管理内核”选择器用于切换操作目标，监控侧栏的来源选择器用于切换统计。
+Xray 的配置路径、支持协议、双核心共存与独立订阅见 [Xray 部署与管理](docs/XRAY-DEPLOY.md)。网页“管理内核”选择器用于切换操作目标，监控顶栏的来源选择器用于切换统计。
 
 ## 客户端规则
 

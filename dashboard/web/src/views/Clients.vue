@@ -1,18 +1,23 @@
 <template>
   <section class="card">
     <div class="card-head">
-      <div><h2>客户端 IP</h2><p>按来源 IP 的累计流量（自采集起）；点击 IP 查看详情。属地 / 运营商为离线库估计值。</p></div>
-      <div class="toolbar">
-        <input v-model="query" class="input" type="search" placeholder="搜索 IP、地区、运营商" aria-label="搜索客户端">
-        <ExportLink kind="ips">导出 CSV</ExportLink>
-      </div>
+      <div><h2>客户端 IP</h2><p>自开始采集以来的累计流量。点击 IP 查看详情，属地与运营商由离线库估算。</p></div>
+      <button class="btn sm" type="button" :disabled="!rows.length" title="导出全部匹配项，含 IP 与属地" @click="download('ips', rows, data.at)">
+        <Icon name="download" :size="14" />导出 CSV
+      </button>
     </div>
+    <div v-if="error" class="notice bad" role="alert">刷新失败，{{ data ? '保留上次结果' : '暂时没有数据' }}。{{ error }}</div>
+    <div class="card-body toolbar">
+      <input v-model="query" class="input" type="search" placeholder="搜索 IP、地区、运营商或 ASN" aria-label="搜索客户端">
+      <Seg v-model="status" :options="statuses" label="客户端状态" />
+    </div>
+    <ExplorerSummary v-if="data" :items="totals" />
     <div class="card-body flush">
-      <DataTable :columns="columns" :rows="rows" row-key="ip" sort="total" :query="query" :search-keys="['ip', 'location', 'isp', 'asn']" :loading="loading">
+      <DataTable ref="table" :columns="columns" :rows="rows" row-key="ip" sort="total" :loading="loading" :note="data ? '更新于 ' + shortTime(data.at) : ''" empty="没有符合条件的客户端">
         <template #cell-ip="{ row }"><IpCell :ip="row.ip" :banned="row.banned" /></template>
         <template #cell-location="{ row }">{{ row.location }}</template>
         <template #cell-isp="{ row }">{{ row.isp }}<span v-if="row.asn" class="sub">AS{{ row.asn }}</span></template>
-        <template #cell-online="{ row }"><span class="tag" :class="{ on: row.online }">{{ row.online }}</span></template>
+        <template #cell-online="{ row }"><NavLink v-if="row.online" class="tag on" to="live" :query="{ ip: row.ip }">{{ row.online }} 在线 ↗</NavLink><span v-else class="muted">0</span></template>
         <template #cell-rate="{ row }"><span v-if="row.online">↓ {{ rate(row.rd) }}<span class="sub">↑ {{ rate(row.ru) }}</span></span><span v-else class="muted">—</span></template>
         <template #cell-upload="{ row }">{{ bytes(row.upload) }}</template>
         <template #cell-download="{ row }">{{ bytes(row.download) }}</template>
@@ -25,19 +30,31 @@
 </template>
 
 <script setup>
-import ExportLink from '../components/ExportLink.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import NavLink from '../components/NavLink.vue'
+import Seg from '../components/Seg.vue'
+import ExplorerSummary from '../components/ExplorerSummary.vue'
 import DataTable from '../components/DataTable.vue'
 import IpCell from '../components/IpCell.vue'
 import Icon from '../components/Icon.vue'
 import { get } from '../lib/api.js'
-import { bytes, rate, ago } from '../lib/format.js'
-import { toast } from '../lib/state.js'
+import { bytes, rate, ago, num, shortTime } from '../lib/format.js'
+import { filterClients, download, summarize } from '../lib/explorer.js'
+import { useExplorerPoll } from '../lib/explorerPoll.js'
+import { route } from '../lib/router.js'
 import { banFlow } from '../lib/actions.js'
 
-const data = ref([])
-const loading = ref(true)
-const query = ref('')
+const { data, error, loading, load } = useExplorerPoll(async () => {
+  const response = await get('api/ips')
+  return { rows: response.rows.map(r => ({ ...r, rate: r.ru + r.rd })), at: Date.now() }
+}, 5000)
+const table = ref(null)
+const query = ref(route.query.q || '')
+const status = ref('')
+const statuses = [
+  { value: '', label: '全部' }, { value: 'online', label: '在线' },
+  { value: 'offline', label: '离线' }, { value: 'banned', label: '已封禁' },
+]
 const columns = [
   { key: 'ip', label: 'IP 地址' }, { key: 'location', label: '地区' }, { key: 'isp', label: '运营商 / ASN' },
   { key: 'online', label: '在线', align: 'right' }, { key: 'rate', label: '当前速率', align: 'right' },
@@ -46,19 +63,21 @@ const columns = [
   { key: 'total', label: '总流量', align: 'right' }, { key: 'last_seen', label: '最近活动', align: 'right' },
   { key: 'action', label: '', sortable: false },
 ]
-const rows = computed(() => data.value.map(r => ({ ...r, rate: r.ru + r.rd })))
-const max = computed(() => Math.max(1, ...data.value.map(r => r.total)))
-const share = r => Math.max(1, r.total * 100 / max.value) + '%'
-
-async function load() {
-  if (document.hidden) return
-  try { data.value = (await get('api/ips')).rows } catch (e) { toast(e.message, 'error') }
-  loading.value = false
-}
+const rows = computed(() => filterClients(data.value?.rows || [], query.value, status.value))
+const max = computed(() => rows.value.reduce((peak, row) => Math.max(peak, row.total), 1))
+const share = r => (r.total ? Math.max(1, r.total * 100 / max.value) : 0) + '%'
+const totals = computed(() => {
+  const s = summarize(rows.value)
+  return [['匹配 IP', num(s.ips)], ['在线连接', num(s.online)], ['当前速率', rate(s.ru + s.rd)], ['累计流量', bytes(s.bytes)]]
+})
+watch(() => route.query.q, q => { query.value = q || '' })
+watch([query, status], () => table.value?.reset())
 async function toggleBan(row) {
   if (await banFlow(row.ip, row.banned)) load()
 }
-let timer = null
-onMounted(() => { load(); timer = setInterval(load, 5000) })
-onBeforeUnmount(() => clearInterval(timer))
 </script>
+
+<style scoped>
+.toolbar input { flex: 1 1 240px; }
+.toolbar :deep(.seg) { flex-wrap: wrap; }
+</style>

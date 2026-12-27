@@ -2,7 +2,10 @@
 import { axisBase, colorFor, legendBase, tipRows, tooltipBase } from './charts.js'
 import { bytes, rate, shortBytes, shortTime } from './format.js'
 
-const area = color => ({ color, opacity: 0.14 })
+const area = color => ({
+  color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color }, { offset: 1, color: color + '00' }] },
+  opacity: 0.28,
+})
 
 export function sparkOption(t, values, color) {
   return {
@@ -32,10 +35,10 @@ export function realtimeOption(t, samples, mode, outbounds, labelOf) {
     }))
     return {
       ...common,
-      legend: legendBase(t),
+      legend: legendBase(t, { type: 'scroll' }),
       tooltip: tooltipBase(t, {
         trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.axis } },
-        formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: rate(p.value[1]), color: p.color }))),
+        formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: p.value[1] == null ? '—' : rate(p.value[1]), color: p.color }))),
       }),
       series,
     }
@@ -45,7 +48,7 @@ export function realtimeOption(t, samples, mode, outbounds, labelOf) {
     legend: legendBase(t, { data: ['下载', '上传'] }),
     tooltip: tooltipBase(t, {
       trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.axis } },
-      formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: rate(p.value[1]), color: p.color }))),
+      formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: p.value[1] == null ? '—' : rate(p.value[1]), color: p.color }))),
     }),
     series: [
       { name: '下载', type: 'line', symbol: 'none', smooth: 0.25, lineStyle: { width: 2, color: t.down }, itemStyle: { color: t.down }, areaStyle: area(t.down), data: samples.map(s => [s.t, s.down]) },
@@ -129,7 +132,7 @@ export function nicLiveOption(t, samples) {
     legend: legendBase(t, { data: ['接收', '发送'] }),
     tooltip: tooltipBase(t, {
       trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.axis } },
-      formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: rate(p.value[1]), color: p.color }))),
+      formatter: ps => tipRows(shortTime(ps[0].value[0]), ps.map(p => ({ name: p.seriesName, value: p.value[1] == null ? '—' : rate(p.value[1]), color: p.color }))),
     }),
     xAxis: timeAxis(t, v => shortTime(v)),
     yAxis: { type: 'value', min: 0, ...axisBase(t), axisLine: { show: false }, axisLabel: { color: t.muted, fontSize: 11, formatter: v => shortBytes(v) + '/s' } },

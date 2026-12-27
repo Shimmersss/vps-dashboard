@@ -15,12 +15,13 @@ from .geo import Geo
 from .live import Hub, Live
 from .netstats import NetworkQueries, Nic, Quality
 from .probes import Prober
+from .resources import Resources
 from .store import Store
 from .topology import Topology
 from .xray import Monitor as XrayMonitor, public_endpoints as xray_endpoints
 
 log = logging.getLogger(__name__)
-VERSION = '2.5.3'
+VERSION = '3.0.0'
 
 
 class Context:
@@ -53,6 +54,7 @@ class Context:
         self.reachability = Reachability(settings, self.store, self.stop)
         self.alerts = Alerts(self)
         self.nic = Nic(settings, self.store)
+        self.resources = Resources(settings.data_dir)
         self.quality = Quality(settings, self.store, self.topology)
         self.netq = NetworkQueries(self.store)
         self.pruned = 0
@@ -96,6 +98,7 @@ class Context:
             threading.Thread(target=self.collector.run, name='collector', daemon=True).start()
         if self.xray.instances:
             threading.Thread(target=self.xray.run, name='xray-stats', daemon=True).start()
+        threading.Thread(target=self.resources.run, args=(self.stop,), name='resources', daemon=True).start()
         threading.Thread(target=self._ticker, name='ticker', daemon=True).start()
         threading.Thread(target=self._maintenance, name='maintenance', daemon=True).start()
 

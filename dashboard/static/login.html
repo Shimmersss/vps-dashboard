@@ -11,20 +11,20 @@
 <body>
 <div class="backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
 <main class="card">
-  <div class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="22" height="22"><path d="M6 22 L13 10 L19 18 L26 7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-  <div class="eyebrow">PRIVATE CONSOLE</div>
+  <div class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="22" height="22"><path d="M4 17h5l4-11 6 20 4-11h5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <div class="eyebrow">VPS DASHBOARD</div>
   <h1>{{TITLE}}</h1>
-  <p class="muted">流量、链路与访问控制</p>
+  <p class="muted">登录后查看主机状态、流量与链路质量</p>
   <form action="{{BASE}}/login" method="post" autocomplete="on">
     <label for="username">用户名</label>
     <input id="username" name="username" autocomplete="username" required autofocus>
     <label for="password">密码</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
-    <label class="check"><input type="checkbox" name="remember" checked> 保持登录 30 天</label>
+    <label class="check"><input type="checkbox" name="remember" checked> 保持登录 {{DAYS}} 天</label>
     <button type="submit">登录控制台</button>
     <p id="error" role="alert">{{ERROR}}</p>
   </form>
-  <p class="fine">HTTPS 加密连接 · 支持浏览器密码管理器</p>
+  <p class="fine">支持浏览器密码管理器</p>
 </main>
 </body>
 </html>

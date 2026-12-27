@@ -32,7 +32,8 @@ import ClientRuleDialog from '../components/ClientRuleDialog.vue'
 import { get } from '../lib/api.js'
 import { toast } from '../lib/state.js'
 import { confirmAction } from '../lib/confirm.js'
-import { ruleActions, ruleTypes, clientFormats, moveRule, publishRules } from '../lib/clientRules.js'
+import { ruleActions, ruleTypes, clientFormats, moveRule } from '../lib/clientRules.js'
+import { publishRules } from '../lib/publishRules.js'
 const data = ref(null), error = ref(''), busy = ref(false), selected = ref(-1), showBase = ref(false), editor = ref(null)
 const current = computed(() => data.value?.clients[selected.value])
 async function load() { try { data.value = await get('api/manage/rules'); if (selected.value < 0 || selected.value >= data.value.clients.length) selected.value = Math.max(0, data.value.clients.findIndex(c => c.format === 'clash2')); error.value = '' } catch (e) { error.value = e.message } }
